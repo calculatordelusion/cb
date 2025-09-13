@@ -88,7 +88,7 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
       
       const pdfjs = await import("pdfjs-dist/build/pdf");
       
-      // Use CDN worker for proper PDF processing (this might trigger IDM but works correctly)
+      // Use CDN worker for proper PDF processing
       pdfjs.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
       
       const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
@@ -116,13 +116,10 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
       }
       
       console.log('PDF text extraction completed. Total length:', text.length);
-      console.log('First 200 chars:', text.substring(0, 200));
       return text;
     } catch (e) {
       console.error("PDF parse error details:", e);
-      // Fallback: return a message indicating PDF was uploaded but couldn't be processed
       const fallbackText = `PDF-Datei "${file.name}" wurde hochgeladen, aber der Text konnte nicht extrahiert werden. Bitte beschreiben Sie den Inhalt oder stellen Sie Ihre Frage zum PDF.`;
-      console.log('Using fallback text for PDF:', fallbackText);
       return fallbackText;
     }
   };
@@ -160,21 +157,14 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
           const previewUrl = URL.createObjectURL(file);
           const dataUrl = await readAsDataUrl(file);
           newItems.push({ id, file, kind, previewUrl, dataUrl });
-          console.log(`Image processed: ${file.name}`);
         } else if (kind === "pdf") {
-          console.log(`Extracting text from PDF: ${file.name}`);
           const extractedText = await extractPdfText(file);
-          console.log(`PDF text extracted (${extractedText.length} chars): ${file.name}`);
           newItems.push({ id, file, kind, extractedText });
         } else if (kind === "docx") {
-          console.log(`Extracting text from DOCX: ${file.name}`);
           const extractedText = await extractDocxText(file);
-          console.log(`DOCX text extracted (${extractedText.length} chars): ${file.name}`);
           newItems.push({ id, file, kind, extractedText });
         } else if (kind === "txt") {
-          console.log(`Reading text file: ${file.name}`);
           const extractedText = await file.text();
-          console.log(`Text file read (${extractedText.length} chars): ${file.name}`);
           newItems.push({ id, file, kind, extractedText });
         }
       } catch (error) {
@@ -183,7 +173,6 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
       }
     }
 
-    console.log(`Added ${newItems.length} attachments`);
     setAttachments((prev) => [...prev, ...newItems]);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -192,60 +181,32 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const callDeepSeekAPI = async (messages: any[], selectedModel: string): Promise<string> => {
-    const apiKey = selectedModel === "deepseek-v3" 
-      ? import.meta.env.VITE_DEEPSEEK_V3_API_KEY 
-      : import.meta.env.VITE_DEEPSEEK_R1_API_KEY;
+  // NEW: Server-side API call instead of direct OpenRouter call
+  const callServerAPI = async (message: string, conversation: any[], modelType: string): Promise<string> => {
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message,
+          conversation,
+          model: modelType === "deepseek-v3" ? 'v3' : 'r1'
+        })
+      });
 
-    if (!apiKey) {
-      throw new Error(`API key not found for ${selectedModel}`);
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || `Server error: ${response.status}`);
+      }
+
+      const data = await response.json();
+      return data.response || "Entschuldigung, ich konnte keine Antwort generieren.";
+    } catch (error) {
+      console.error('Server API Error:', error);
+      throw error;
     }
-
-    // OpenRouter model names for DeepSeek models
-    const actualModel = selectedModel === "deepseek-v3" 
-      ? "deepseek/deepseek-chat" 
-      : "deepseek/deepseek-r1";
-    
-    const systemPrompt = selectedModel === "deepseek-v3" 
-      ? "You are DeepSeek V3, a helpful AI assistant. Always respond in the same language as the user's input. If the user writes in German, respond in German. If they write in English, respond in English. If they write in Urdu, Hindi, or any other language, respond in that same language. Match the user's language exactly."
-      : "You are DeepSeek R1, a reasoning-focused AI assistant. Always respond in the same language as the user's input. If the user writes in German, respond in German. If they write in English, respond in English. If they write in Urdu, Hindi, or any other language, respond in that same language. Match the user's language exactly.";
-
-    const requestBody = {
-      model: actualModel,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...messages
-      ],
-      temperature: 0.7,
-      max_tokens: 4096,
-      stream: false
-    };
-
-    console.log("Making API call to OpenRouter for DeepSeek:", { model: actualModel, messageCount: requestBody.messages.length });
-    console.log("Full request body:", JSON.stringify(requestBody, null, 2));
-    console.log("Last message content:", requestBody.messages[requestBody.messages.length - 1]?.content?.substring(0, 500));
-
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`,
-        "HTTP-Referer": window.location.origin,
-        "X-Title": "DeepSeek Deutsch Chatbot"
-      },
-      body: JSON.stringify(requestBody)
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error("OpenRouter API Error:", response.status, errorText);
-      throw new Error(`OpenRouter API Error: ${response.status} - ${errorText}`);
-    }
-
-    const data = await response.json();
-    console.log("OpenRouter API Success:", { usage: data.usage });
-    
-    return data?.choices?.[0]?.message?.content || "Entschuldigung, ich konnte keine Antwort generieren.";
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -263,9 +224,13 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
     setIsLoading(true);
 
     try {
-      const outgoing: any[] = messages.map((m) => ({ role: m.role, content: m.content }));
+      // Build conversation history for API
+      const conversation = messages.map((m) => ({ 
+        role: m.role, 
+        content: m.content 
+      }));
 
-      let finalContent = userMsg.content;
+      let finalMessage = userMsg.content;
 
       // Add extracted text from files
       const docText = attachments
@@ -273,25 +238,18 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
         .map((a) => `\n\n--- Datei: ${a.file.name} ---\n${a.extractedText}`)
         .join("\n\n");
       
-      console.log(`Found ${attachments.length} attachments`);
-      console.log('Attachments:', attachments.map(a => ({ name: a.file.name, kind: a.kind, hasText: !!a.extractedText })));
-      
       if (docText) {
-        finalContent += docText; // No word count restriction - process full document
-        console.log('Added document text to message (full content)');
+        finalMessage += docText;
       }
 
-      // For images, we'll just mention them for now
+      // For images, just mention them for now
       const imageFiles = attachments.filter((a) => a.kind === "image");
       if (imageFiles.length > 0) {
-        finalContent += `\n\n[${imageFiles.length} Bild(er) angehängt: ${imageFiles.map(f => f.file.name).join(", ")}]`;
+        finalMessage += `\n\n[${imageFiles.length} Bild(er) angehängt: ${imageFiles.map(f => f.file.name).join(", ")}]`;
       }
 
-      console.log('Final message content length:', finalContent.length);
-      outgoing.push({ role: "user", content: finalContent });
-
-      // Make direct API call to DeepSeek
-      const replyText = await callDeepSeekAPI(outgoing, model);
+      // Call server-side API
+      const replyText = await callServerAPI(finalMessage, conversation, model);
       
       const aiMessage: ChatMessage = {
         id: `${Date.now() + 1}`,
@@ -429,7 +387,9 @@ const DeepSeekChatInterface = ({ model }: DeepSeekChatInterfaceProps) => {
 
         {/* Footer */}
         <div className="px-4 pb-2">
-          <p className="text-xs text-center text-gray-500">Powered by DeepSeek API</p>
+          <p className="text-xs text-center text-gray-500">
+            Powered by DeepSeek API • No API keys required!
+          </p>
         </div>
       </div>
     </div>
